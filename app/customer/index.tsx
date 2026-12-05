@@ -1,7 +1,7 @@
 import { Link, Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive } from 'lucide-react-native';
-import { AppState } from 'react-native';
+import { AppState, useWindowDimensions } from 'react-native';
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from '../../src/components/ThemedNative';
 import { apiRequest } from '../../src/lib/api';
 import { formatRepairStatus, getRepairStatusIndex, repairStatusFlow } from '../../src/lib/repairWorkflow';
@@ -64,6 +64,7 @@ function escapeHtml(value: string) {
 export default function CustomerScreen() {
   const router = useRouter();
   const { user } = useAuth();
+  const { width } = useWindowDimensions();
   const customerId = user?.id;
   const [repairs, setRepairs] = useState<RepairRequest[]>([]);
   const [quotePreview, setQuotePreview] = useState<QuotePreview | null>(null);
@@ -595,11 +596,15 @@ export default function CustomerScreen() {
 
                   <View className="mt-3 rounded-xl border border-slate-700 bg-[#111827] p-3">
                     <Text className="text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-300">Progress</Text>
-                    <View className="mt-2 flex-row gap-2">
+                    <View className="mt-2 flex-row flex-wrap">
                       {timelineForSelectedRequest.map((step) => (
-                        <View key={step.label} className="flex-1 items-center">
+                        <View
+                          key={step.label}
+                          className="items-center py-1"
+                          style={{ width: width < 768 ? '25%' : '12.5%' }}
+                        >
                           <View className={`h-2.5 w-2.5 rounded-full ${step.done ? 'bg-emerald-400' : step.active ? 'bg-cyan-400' : 'bg-slate-600'}`} />
-                          <Text className="mt-1 text-[8px] text-center text-slate-300">{step.label}</Text>
+                          <Text numberOfLines={1} className="mt-1 text-[10px] text-center text-slate-300">{step.label}</Text>
                         </View>
                       ))}
                     </View>
