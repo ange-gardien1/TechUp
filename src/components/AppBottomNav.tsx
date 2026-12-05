@@ -1,10 +1,12 @@
 import { usePathname, useRouter } from 'expo-router';
-import { ClipboardList, Gauge, House, Plus, Smartphone, UserRound } from 'lucide-react-native';
+import { Bell, ClipboardList, Gauge, House, LayoutDashboard, Plus, Smartphone, UserRound } from 'lucide-react-native';
 import { Pressable, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { apiRequest } from '../lib/api';
 import { useAppTheme } from '../providers/AppThemeProvider';
 import { useAuth } from '../providers/AuthProvider';
 
-export type AppBottomNavTab = 'home' | 'requests' | 'newRequest' | 'profile' | 'performance' | 'gadgets';
+export type AppBottomNavTab = 'home' | 'requests' | 'newRequest' | 'profile' | 'performance' | 'gadgets' | 'dashboard' | 'alerts';
 
 type AppBottomNavProps = {
   activeTab?: AppBottomNavTab;
@@ -16,11 +18,16 @@ export function AppBottomNav({ activeTab, variant = 'mobile' }: AppBottomNavProp
   const pathname = usePathname();
   const { user } = useAuth();
   const { isDark } = useAppTheme();
+  const [managerAlertCount, setManagerAlertCount] = useState(0);
   const colors = isDark
     ? { surface: '#121D31', border: '#26344A', accent: '#60A5FA', muted: '#A6B2C5' }
     : { surface: '#FFFFFF', border: '#E4EAF3', accent: '#2563EB', muted: '#64748B' };
   const selectedTab = activeTab ?? (
-    pathname === '/' ? 'home'
+    user?.role === 'manager' && pathname === '/manager' ? 'home'
+      : user?.role === 'manager' && pathname.startsWith('/manager/requests') ? 'requests'
+        : user?.role === 'manager' && pathname.startsWith('/manager/dashboard') ? 'dashboard'
+          : user?.role === 'manager' && pathname.startsWith('/manager/alerts') ? 'alerts'
+    : pathname === '/' ? 'home'
       : pathname.startsWith('/shop') ? 'gadgets'
         : user?.role === 'technician' && pathname.startsWith('/technician') ? 'performance'
       : pathname.startsWith('/customer/profile') ? 'profile'
@@ -51,6 +58,81 @@ export function AppBottomNav({ activeTab, variant = 'mobile' }: AppBottomNavProp
   const workRoute = isTechnician ? '/technician' : requestsRoute;
   const workLabel = isTechnician ? 'My Performance' : 'My requests';
   const isDesktop = variant === 'desktop';
+
+  useEffect(() => {
+    if (user?.role !== 'manager') {
+      setManagerAlertCount(0);
+      return;
+    }
+    let active = true;
+    const loadAlertCount = async () => {
+      try {
+        const result = await apiRequest<{ unresolvedCount: number }>('/manager/alerts/count');
+        if (active) setManagerAlertCount(result.unresolvedCount);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Your session has expired. Please sign in again.') return;
+        console.error('Unable to load manager alert count', error);
+      }
+    };
+    void loadAlertCount();
+    const intervalId = setInterval(loadAlertCount, 60_000);
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+    };
+  }, [user?.role]);
+
+  if (user?.role === 'manager') {
+    const managerItems = [
+      { id: 'home' as const, label: 'Home', route: '/manager', icon: House },
+      { id: 'requests' as const, label: 'Requests', route: '/manager/requests', icon: ClipboardList },
+      { id: 'dashboard' as const, label: 'Dashboard', route: '/manager/dashboard', icon: LayoutDashboard },
+      { id: 'alerts' as const, label: 'Alerts', route: '/manager/alerts', icon: Bell },
+    ];
+    return (
+      <View
+        className={isDesktop ? 'app-desktop-nav' : 'app-bottom-nav border-t px-1 py-2'}
+        style={!isDesktop ? { backgroundColor: colors.surface, borderColor: colors.border } : undefined}
+      >
+        <View className={isDesktop ? 'app-desktop-nav-items flex-row items-center gap-1' : 'w-full self-center flex-row items-center justify-around'}>
+          {managerItems.map((item) => {
+            const selected = selectedTab === item.id;
+            const Icon = item.icon;
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="link"
+                accessibilityLabel={item.label}
+                accessibilityState={{ selected }}
+                onPress={() => router.replace(item.route)}
+                className={isDesktop
+                  ? 'app-desktop-nav-link flex-row items-center gap-2 rounded-xl px-3 py-2'
+                  : 'min-w-0 flex-1 items-center px-1 py-1.5'}
+              >
+                <View className="relative">
+                  <Icon size={isDesktop ? 18 : 21} color={selected ? colors.accent : colors.muted} />
+                  {item.id === 'alerts' && managerAlertCount > 0 ? (
+                    <View className="absolute -right-2 -top-2 min-w-4 items-center rounded-full bg-red-600 px-1">
+                      <Text className="text-[9px] font-bold text-white">
+                        {managerAlertCount > 99 ? '99+' : managerAlertCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text
+                  numberOfLines={1}
+                  className={isDesktop ? 'text-sm font-semibold' : 'mt-1 text-[10px] font-bold'}
+                  style={{ color: selected ? colors.accent : colors.muted }}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View

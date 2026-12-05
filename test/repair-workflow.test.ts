@@ -3,9 +3,11 @@ import test from 'node:test';
 import { authorizationFailure } from '../src/server/authorization';
 import {
   formatRepairStatus,
+  getMissedScheduledAt,
   getRepairStatusIndex,
   isActiveTechnicianJob,
   repairStatusFlow,
+  summarizeTechnicianRatings,
 } from '../src/lib/repairWorkflow';
 
 const roles = ['customer', 'technician', 'manager', 'admin'] as const;
@@ -110,4 +112,28 @@ test('terminal request states do not count as active technician jobs', () => {
     assert.equal(isActiveTechnicianJob(status), true, status);
   }
   assert.equal(isActiveTechnicianJob(null), true);
+});
+
+test('missed appointment detection respects the scheduled status and Rwanda local time', () => {
+  const now = new Date('2026-12-05T20:00:00.000Z');
+
+  assert.equal(
+    getMissedScheduledAt('scheduled', '2026-12-05T21:59', now)?.toISOString(),
+    '2026-12-05T19:59:00.000Z',
+  );
+  assert.equal(getMissedScheduledAt('scheduled', '2026-12-05T22:00', now), null);
+  assert.equal(getMissedScheduledAt('repair_in_progress', '2026-12-05T19:00', now), null);
+  assert.equal(getMissedScheduledAt('scheduled', 'not-a-date', now), null);
+});
+
+test('technician customer scores average only submitted ratings', () => {
+  const summaries = summarizeTechnicianRatings([
+    { technicianId: 7, score: 5 },
+    { technicianId: 7, score: 3 },
+    { technicianId: 9, score: 4 },
+  ]);
+
+  assert.deepEqual(summaries.get(7), { average: 4, count: 2 });
+  assert.deepEqual(summaries.get(9), { average: 4, count: 1 });
+  assert.equal(summaries.has(10), false);
 });

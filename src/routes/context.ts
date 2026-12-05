@@ -3,6 +3,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { db } from '../db/client';
 import {
   customerProfiles,
+  managerExpenses,
   notifications,
   orders,
   payments,
@@ -36,6 +37,7 @@ import {
 import {
   getAdminDashboardSummary,
   getDashboardSummary,
+  getManagerAnalyticsSummary,
   getManagerDashboardSummary,
   getTechnicianDashboardSummary,
 } from '../db/operations';
@@ -63,10 +65,12 @@ export {
   getAdminDashboardSummary,
   getDashboardSummary,
   getManagerDashboardSummary,
+  getManagerAnalyticsSummary,
   getTechnicianDashboardSummary,
   hashPassword,
   inArray,
   issueSessionToken,
+  managerExpenses,
   notifications,
   orders,
   payments,

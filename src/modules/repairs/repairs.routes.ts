@@ -1,4 +1,5 @@
 import type { Express } from 'express';
+import { alias } from 'drizzle-orm/pg-core';
 import { addTechnicianRepairNote, acceptCustomerSchedule, and, approveRepairQuote, assignRepairRequest, cancelRepairRequest, closeRepairRequest, completeRepair, confirmServiceFee, createRepairQuote, createRepairRequest, db, desc, eq, escalateRepairRequestToAdmin, finalizePayment, inArray, ratings, rejectIncompleteRequest, rejectCustomerSchedule, rejectRepairQuote, repairQuotes, repairRequestListColumns, repairRequests, repairUpdates, setRepairSchedule, submitRating, TECHUP_SUPPORT_PHONE, users } from '../../routes/context';
 import { createNotifications } from '../../db/notification-service';
 
@@ -118,6 +119,65 @@ export function registerRepairRoutes(app: Express) {
     return res.json(request);
   });
 
+  app.get('/repair-requests/:id/updates', async (req, res) => {
+    if (req.auth?.role !== 'manager') {
+      return res.status(403).json({ error: 'Only a manager can view request history.' });
+    }
+
+    const assignedTechnician = alias(users, 'history_assigned_technician');
+    const rows = await db.select({
+      id: repairUpdates.id,
+      repairRequestId: repairUpdates.repairRequestId,
+      userId: repairUpdates.userId,
+      userName: users.fullName,
+      assignedTechnicianId: repairUpdates.assignedTechnicianId,
+      assignedTechnicianName: assignedTechnician.fullName,
+      message: repairUpdates.message,
+      status: repairUpdates.status,
+      createdAt: repairUpdates.createdAt,
+    }).from(repairUpdates)
+      .leftJoin(users, eq(repairUpdates.userId, users.id))
+      .leftJoin(assignedTechnician, eq(repairUpdates.assignedTechnicianId, assignedTechnician.id))
+      .where(eq(repairUpdates.repairRequestId, Number(req.params.id)))
+      .orderBy(desc(repairUpdates.createdAt));
+    return res.json(rows);
+  });
+
+  app.patch('/repair-requests/:id/deadline', async (req, res) => {
+    if (req.auth?.role !== 'manager') {
+      return res.status(403).json({ error: 'Only a manager can update a request deadline.' });
+    }
+    const repairRequestId = Number(req.params.id);
+    const value = req.body?.expectedCompletionAt;
+    if (value !== null && (typeof value !== 'string' || Number.isNaN(new Date(value).getTime()))) {
+      return res.status(400).json({ error: 'Enter a valid expected completion date or clear the deadline.' });
+    }
+
+    try {
+      const [request] = await db.select().from(repairRequests).where(eq(repairRequests.id, repairRequestId));
+      if (!request) return res.status(404).json({ error: 'Repair request not found.' });
+      const expectedCompletionAt = value === null ? null : new Date(value);
+      const [updated] = await db.update(repairRequests)
+        .set({ expectedCompletionAt, updatedAt: new Date() })
+        .where(eq(repairRequests.id, repairRequestId))
+        .returning();
+      await db.insert(repairUpdates).values({
+        repairRequestId,
+        userId: req.auth.userId,
+        assignedTechnicianId: request.technicianId,
+        message: expectedCompletionAt
+          ? `Expected completion set to ${expectedCompletionAt.toISOString()}.`
+          : 'Expected completion deadline cleared.',
+        status: 'expected_completion_updated',
+        isCustomerVisible: false,
+      });
+      return res.json(updated);
+    } catch (error) {
+      console.error('Update repair request deadline error', error);
+      return res.status(500).json({ error: 'Unable to update the request deadline.' });
+    }
+  });
+
   app.get('/repair-requests/:id/quotes', async (req, res) => {
     const actor = req.auth;
     if (!actor) {
@@ -155,7 +215,7 @@ export function registerRepairRoutes(app: Express) {
 
   app.post('/repair-requests/:id/review', async (req, res) => {
     try {
-      const managerId = Number(req.body?.userId);
+      const managerId = req.auth?.userId ?? 0;
       const [manager] = await db.select().from(users).where(eq(users.id, managerId));
       if (!manager || manager.role !== 'manager') {
         return res.status(403).json({ error: 'Only a manager can review a repair request.' });
@@ -192,7 +252,7 @@ export function registerRepairRoutes(app: Express) {
 
   app.post('/repair-requests/:id/assign', async (req, res) => {
     try {
-      const managerId = Number(req.body?.userId);
+      const managerId = req.auth?.userId ?? 0;
       const [manager] = await db.select().from(users).where(eq(users.id, managerId));
       if (!manager || manager.role !== 'manager') {
         return res.status(403).json({ error: 'Only a manager can assign a technician.' });
@@ -213,7 +273,7 @@ export function registerRepairRoutes(app: Express) {
         return res.status(409).json({ error: 'A manager must review this request before assigning a technician.' });
       }
 
-      const row = await assignRepairRequest(requestId, technicianId, Number(req.body.serviceFee ?? 0));
+      const row = await assignRepairRequest(requestId, technicianId, Number(req.body.serviceFee ?? 0), manager.id);
       return res.json(row);
     } catch (error) {
       console.error('Assign technician error', error);
@@ -504,7 +564,7 @@ export function registerRepairRoutes(app: Express) {
 
   app.post('/repair-requests/:id/close', async (req, res) => {
     try {
-      const userId = Number(req.body?.userId ?? 0);
+      const userId = req.auth?.userId ?? 0;
       const reason = String(req.body?.reason ?? 'Manager approved the repair completion and closed the request.');
 
       if (!userId) {
@@ -573,7 +633,22 @@ export function registerRepairRoutes(app: Express) {
   });
 
   app.delete('/repair-requests/:id', async (req, res) => {
-    await db.delete(repairRequests).where(eq(repairRequests.id, Number(req.params.id)));
-    res.json({ deleted: true });
+    const requestId = Number(req.params.id);
+    if (!Number.isSafeInteger(requestId) || requestId < 1) {
+      return res.status(400).json({ error: 'A valid repair request id is required.' });
+    }
+
+    try {
+      const [request] = await db.select({ id: repairRequests.id })
+        .from(repairRequests)
+        .where(eq(repairRequests.id, requestId));
+      if (!request) return res.status(404).json({ error: 'Repair request not found.' });
+
+      await db.delete(repairRequests).where(eq(repairRequests.id, requestId));
+      return res.json({ deleted: true, id: requestId });
+    } catch (error) {
+      console.error('Delete repair request error', error);
+      return res.status(500).json({ error: 'Unable to delete the repair request.' });
+    }
   });
 }
