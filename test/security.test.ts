@@ -98,3 +98,31 @@ test('identity-scoped route policies prevent cross-user reads', () => {
     /own technician dashboard/,
   );
 });
+
+test('manager console and manager-only repair actions reject other roles', () => {
+  const manager = { userId: 11, role: 'manager' };
+  const customer = { userId: 7, role: 'customer' };
+  const technician = { userId: 12, role: 'technician' };
+
+  for (const path of ['/manager/analytics', '/manager/expenses', '/manager/alerts', '/manager/alerts/count']) {
+    assert.equal(authorizationFailure(path, 'GET', manager), null);
+    assert.match(authorizationFailure(path, 'GET', customer) ?? '', /Only a manager/);
+    assert.match(authorizationFailure(path, 'GET', technician) ?? '', /Only a manager/);
+  }
+  assert.equal(authorizationFailure('/manager/expenses', 'POST', manager), null);
+  assert.match(
+    authorizationFailure('/repair-requests/12/deadline', 'PATCH', customer) ?? '',
+    /role cannot perform/,
+  );
+  assert.equal(authorizationFailure('/repair-requests/12/deadline', 'PATCH', manager), null);
+  assert.equal(authorizationFailure('/repair-requests/12/updates', 'GET', manager), null);
+  assert.match(
+    authorizationFailure('/repair-requests/12/updates', 'GET', technician) ?? '',
+    /role cannot perform/,
+  );
+  assert.equal(authorizationFailure('/repair-requests/12', 'DELETE', manager), null);
+  assert.match(
+    authorizationFailure('/repair-requests/12', 'DELETE', customer) ?? '',
+    /Only an admin or manager/,
+  );
+});

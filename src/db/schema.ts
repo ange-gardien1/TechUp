@@ -28,6 +28,19 @@ export const customerProfiles = pgTable('customer_profiles', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const managerExpenses = pgTable('manager_expenses', {
+  id: serial('id').primaryKey(),
+  createdById: integer('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+  category: text('category').notNull(),
+  description: text('description').notNull(),
+  amount: doublePrecision('amount').notNull(),
+  currency: text('currency').notNull().default('RWF'),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('manager_expenses_occurred_at_idx').on(table.occurredAt),
+]);
+
 export const technicianProfiles = pgTable('technician_profiles', {
   id: serial('id').primaryKey(),
   userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }).notNull(),
@@ -68,6 +81,7 @@ export const repairRequests = pgTable('repair_requests', {
   latitude: doublePrecision('latitude'),
   longitude: doublePrecision('longitude'),
   preferredTime: text('preferred_time'),
+  expectedCompletionAt: timestamp('expected_completion_at', { withTimezone: true }),
   customerPhone: text('customer_phone'),
   images: jsonb('images').default([]),
   serviceFee: doublePrecision('service_fee').default(0),
@@ -112,6 +126,7 @@ export const repairUpdates = pgTable('repair_updates', {
   id: serial('id').primaryKey(),
   repairRequestId: integer('repair_request_id').references(() => repairRequests.id, { onDelete: 'cascade' }).notNull(),
   userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  assignedTechnicianId: integer('assigned_technician_id').references(() => users.id, { onDelete: 'set null' }),
   message: text('message').notNull(),
   status: text('status'),
   isCustomerVisible: boolean('is_customer_visible').notNull().default(false),

@@ -18,6 +18,12 @@ export function authorizationFailure(
     return 'Only an admin can access this resource.';
   }
   if (path === '/manager/dashboard' && role !== 'manager') return 'Only a manager can access this resource.';
+  if (
+    ['/manager/analytics', '/manager/expenses', '/manager/alerts', '/manager/alerts/count'].includes(path)
+    && role !== 'manager'
+  ) {
+    return 'Only a manager can access this resource.';
+  }
   if (/^\/technician\/dashboard\/\d+$/.test(path) && role !== 'technician') {
     return 'Only a technician can access this resource.';
   }
@@ -57,6 +63,8 @@ export function authorizationFailure(
       close: ['manager'],
       'final-payment': ['admin', 'manager'],
       ratings: ['customer'],
+      updates: ['manager'],
+      deadline: ['manager'],
     };
     const allowed = roleRequirements[action];
     if (allowed && !allowed.includes(role)) return 'Your role cannot perform this repair request action.';

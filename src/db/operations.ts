@@ -1,11 +1,12 @@
 import { count, desc, eq, sql } from 'drizzle-orm';
 import { db } from './client';
-import { isActiveTechnicianJob } from '../lib/repairWorkflow';
+import { getMissedScheduledAt, isActiveTechnicianJob, summarizeTechnicianRatings } from '../lib/repairWorkflow';
 import {
   customerProfiles,
   cmsPages,
   chats,
   disputes,
+  managerExpenses,
   notifications,
   orderItems,
   orders,
@@ -654,11 +655,17 @@ export async function getManagerDashboardSummary() {
       customerId: repairRequests.customerId,
       technicianId: repairRequests.technicianId,
       customerName: users.fullName,
+      customerPhone: repairRequests.customerPhone,
       deviceType: repairRequests.deviceType,
+      brand: repairRequests.brand,
+      model: repairRequests.model,
       issueDescription: repairRequests.issueDescription,
+      serviceAddress: repairRequests.serviceAddress,
       status: repairRequests.status,
       preferredTime: repairRequests.preferredTime,
-      customerPhone: repairRequests.customerPhone,
+      expectedCompletionAt: repairRequests.expectedCompletionAt,
+      serviceFee: repairRequests.serviceFee,
+      paymentStatus: repairRequests.paymentStatus,
       hasPhoto: sql<boolean>`CASE
         WHEN jsonb_typeof(${repairRequests.images}) = 'array'
         THEN jsonb_array_length(${repairRequests.images}) > 0
@@ -666,6 +673,8 @@ export async function getManagerDashboardSummary() {
       END`,
       quoteAmount: repairRequests.quoteAmount,
       createdAt: repairRequests.createdAt,
+      updatedAt: repairRequests.updatedAt,
+      completedAt: repairRequests.completedAt,
     })
       .from(repairRequests)
       .leftJoin(users, eq(repairRequests.customerId, users.id))
@@ -691,6 +700,7 @@ export async function getManagerDashboardSummary() {
       diagnosisByRequest.set(update.repairRequestId, update.message);
     }
   }
+  const technicianNames = new Map(technicians.map((technician) => [technician.id, technician.fullName]));
 
   return {
     technicianCount: technicians.length,
@@ -707,16 +717,349 @@ export async function getManagerDashboardSummary() {
       customerPhone: request.customerPhone,
       hasPhoto: request.hasPhoto,
       technicianId: request.technicianId,
+      technicianName: request.technicianId ? technicianNames.get(request.technicianId) ?? null : null,
       device: request.deviceType,
+      brand: request.brand,
+      model: request.model,
       issue: request.issueDescription,
+      serviceAddress: request.serviceAddress,
       status: request.status ?? 'submitted',
       preferredTime: request.preferredTime,
+      expectedCompletionAt: request.expectedCompletionAt,
+      paymentStatus: request.paymentStatus ?? 'pending',
       diagnosisNote: diagnosisByRequest.get(request.id) ?? null,
+      serviceFee: Number(request.serviceFee ?? 0),
       amount: ['repair_in_progress', 'completed', 'closed'].includes(String(request.status ?? '').toLowerCase())
         ? Number(request.quoteAmount ?? 0)
-        : 0,
+        : Number(request.serviceFee ?? 0),
+      quoteAmount: request.quoteAmount === null ? null : Number(request.quoteAmount),
       createdAt: request.createdAt,
+      updatedAt: request.updatedAt,
+      completedAt: request.completedAt,
     })),
+  };
+}
+
+export type ManagerAnalyticsPeriod = 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+export async function getManagerAnalyticsSummary(period: ManagerAnalyticsPeriod) {
+  const [userRows, technicianRows, requestRows, updateRows, ratingRows, paymentRows, expenseRows] = await Promise.all([
+    db.select({
+      id: users.id,
+      fullName: users.fullName,
+      email: users.email,
+      role: users.role,
+      status: users.status,
+      createdAt: users.createdAt,
+    }).from(users).orderBy(desc(users.createdAt)),
+    db.select({
+      userId: technicianProfiles.userId,
+      availabilityStatus: technicianProfiles.availabilityStatus,
+    }).from(technicianProfiles),
+    db.select({
+      id: repairRequests.id,
+      technicianId: repairRequests.technicianId,
+      status: repairRequests.status,
+      preferredTime: repairRequests.preferredTime,
+      createdAt: repairRequests.createdAt,
+      completedAt: repairRequests.completedAt,
+      expectedCompletionAt: repairRequests.expectedCompletionAt,
+      paymentStatus: repairRequests.paymentStatus,
+      quoteAmount: repairRequests.quoteAmount,
+      serviceFee: repairRequests.serviceFee,
+    }).from(repairRequests),
+    db.select({
+      assignedTechnicianId: repairUpdates.assignedTechnicianId,
+      status: repairUpdates.status,
+      createdAt: repairUpdates.createdAt,
+    }).from(repairUpdates).where(sql`${repairUpdates.assignedTechnicianId} IS NOT NULL`),
+    db.select({
+      technicianId: ratings.technicianId,
+      score: ratings.score,
+    }).from(ratings),
+    db.select({
+      id: payments.id,
+      repairRequestId: payments.repairRequestId,
+      orderId: payments.orderId,
+      amount: payments.amount,
+      currency: payments.currency,
+      method: payments.method,
+      status: payments.status,
+      paidAt: payments.paidAt,
+      createdAt: payments.createdAt,
+      payerId: payments.payerId,
+    }).from(payments).orderBy(desc(payments.createdAt)),
+    db.select({
+      id: managerExpenses.id,
+      category: managerExpenses.category,
+      description: managerExpenses.description,
+      amount: managerExpenses.amount,
+      currency: managerExpenses.currency,
+      occurredAt: managerExpenses.occurredAt,
+      createdAt: managerExpenses.createdAt,
+    }).from(managerExpenses).orderBy(desc(managerExpenses.occurredAt)),
+  ]);
+
+  const rangeStart = new Date();
+  rangeStart.setUTCHours(0, 0, 0, 0);
+  if (period === 'weekly') {
+    rangeStart.setUTCDate(rangeStart.getUTCDate() - ((rangeStart.getUTCDay() + 6) % 7));
+  } else if (period === 'monthly') {
+    rangeStart.setUTCDate(1);
+  } else if (period === 'yearly') {
+    rangeStart.setUTCMonth(0, 1);
+  }
+  const rangeEnd = new Date();
+  if (period === 'daily') rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 1);
+  else if (period === 'weekly') rangeEnd.setUTCDate(rangeEnd.getUTCDate() + 7);
+  else if (period === 'monthly') rangeEnd.setUTCMonth(rangeEnd.getUTCMonth() + 1, 1);
+  else rangeEnd.setUTCFullYear(rangeEnd.getUTCFullYear() + 1, 0, 1);
+
+  const isWithinRange = (value: Date | null) =>
+    value !== null && value >= rangeStart && value < rangeEnd;
+  const isTerminal = (status: string) => ['completed', 'closed', 'cancelled', 'rejected'].includes(status);
+  const now = new Date();
+  const technicianProfileByUserId = new Map(technicianRows.map((profile) => [profile.userId, profile]));
+  const technicians = userRows.filter((person) => person.role === 'technician');
+  const customers = userRows.filter((person) => person.role === 'customer');
+  const customersAndTechnicians = userRows.filter((person) => ['customer', 'technician'].includes(person.role));
+  const requestStatusCounts = new Map<string, number>();
+  const totalRequests = requestRows.length;
+  let completedRequests = 0;
+  let cancelledRequests = 0;
+  let inProgressRequests = 0;
+  let pendingRequests = 0;
+
+  for (const request of requestRows) {
+    const status = String(request.status ?? 'submitted').toLowerCase();
+    requestStatusCounts.set(status, (requestStatusCounts.get(status) ?? 0) + 1);
+    if (['completed', 'closed'].includes(status)) completedRequests += 1;
+    if (['cancelled', 'rejected'].includes(status)) cancelledRequests += 1;
+    if (status === 'repair_in_progress') inProgressRequests += 1;
+    if (!isTerminal(status) && status !== 'repair_in_progress') pendingRequests += 1;
+  }
+
+  const monthlyKeys = Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (11 - index), 1));
+    return date.toISOString().slice(0, 7);
+  });
+  const monthlyRequests = monthlyKeys.map((month) => ({
+    month,
+    received: requestRows.filter((request) => request.createdAt.toISOString().slice(0, 7) === month).length,
+    completed: requestRows.filter((request) => request.completedAt?.toISOString().slice(0, 7) === month).length,
+  }));
+  const weekStartFor = (value: Date) => {
+    const start = new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    return start.toISOString().slice(0, 10);
+  };
+  const currentWeekStart = new Date(`${weekStartFor(now)}T00:00:00.000Z`);
+  const weeklyKeys = Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(currentWeekStart);
+    date.setUTCDate(date.getUTCDate() - (11 - index) * 7);
+    return date.toISOString().slice(0, 10);
+  });
+  const weeklyRequests = weeklyKeys.map((week) => ({
+    week,
+    received: requestRows.filter((request) => weekStartFor(request.createdAt) === week).length,
+    completed: requestRows.filter((request) => request.completedAt && weekStartFor(request.completedAt) === week).length,
+  }));
+  const userGrowth = monthlyKeys.map((month) => ({
+    month,
+    customers: customers.filter((person) => person.createdAt.toISOString().slice(0, 7) === month).length,
+    technicians: technicians.filter((person) => person.createdAt.toISOString().slice(0, 7) === month).length,
+  }));
+  const responseEvents = new Map<number, { assigned: number; responded: number; confirmed: number }>();
+  const customerRatings = summarizeTechnicianRatings(ratingRows);
+  for (const update of updateRows) {
+    const technicianId = update.assignedTechnicianId;
+    if (technicianId === null) continue;
+    const counts = responseEvents.get(technicianId) ?? { assigned: 0, responded: 0, confirmed: 0 };
+    if (update.status === 'technician_assigned') counts.assigned += 1;
+    if (update.status === 'technician_confirmed' || update.status === 'technician_declined') counts.responded += 1;
+    if (update.status === 'technician_confirmed') counts.confirmed += 1;
+    responseEvents.set(technicianId, counts);
+  }
+  const technicianPerformance = technicians.map((technician) => {
+    const assigned = requestRows.filter((request) => request.technicianId === technician.id);
+    const completed = assigned.filter((request) => ['completed', 'closed'].includes(String(request.status).toLowerCase()));
+    const profile = technicianProfileByUserId.get(technician.id);
+    const response = responseEvents.get(technician.id) ?? { assigned: 0, responded: 0, confirmed: 0 };
+    const customerRating = customerRatings.get(technician.id);
+    const completionDurations = completed.flatMap((request) =>
+      request.completedAt
+        ? [Math.max(0, request.completedAt.getTime() - request.createdAt.getTime())]
+        : [],
+    );
+    const averageCompletionHours = completionDurations.length
+      ? completionDurations.reduce((total, duration) => total + duration, 0) / completionDurations.length / 3_600_000
+      : null;
+
+    return {
+      id: technician.id,
+      fullName: technician.fullName,
+      email: technician.email,
+      active: technician.status === 'active' && profile?.availabilityStatus === 'available',
+      assigned: assigned.length,
+      completed: completed.length,
+      pending: assigned.filter((request) => !isTerminal(String(request.status).toLowerCase())).length,
+      overdue: assigned.filter((request) => {
+        const status = String(request.status).toLowerCase();
+        const deadlinePassed = request.expectedCompletionAt !== null
+          && request.expectedCompletionAt < now
+          && !isTerminal(status);
+        return deadlinePassed || getMissedScheduledAt(status, request.preferredTime, now) !== null;
+      }).length,
+      cancelled: assigned.filter((request) => ['cancelled', 'rejected'].includes(String(request.status).toLowerCase())).length,
+      averageCompletionHours,
+      averageCustomerRating: customerRating?.average ?? null,
+      customerRatingCount: customerRating?.count ?? 0,
+      responseRate: response.assigned > 0 ? (response.responded / response.assigned) * 100 : null,
+      confirmationRate: response.responded > 0 ? (response.confirmed / response.responded) * 100 : null,
+      trackedAssignments: response.assigned,
+    };
+  });
+
+  const paidPayments = paymentRows.filter((payment) => String(payment.status).toLowerCase() === 'paid');
+  const periodPayments = paidPayments.filter((payment) => isWithinRange(payment.paidAt ?? payment.createdAt));
+  const periodExpenses = expenseRows.filter((expense) => isWithinRange(expense.occurredAt));
+  const financialCurrencies = new Set([
+    ...paidPayments.map((payment) => payment.currency || 'USD'),
+    ...expenseRows.map((expense) => expense.currency || 'RWF'),
+    'RWF',
+  ]);
+  const financesByCurrency = [...financialCurrencies].sort().map((currency) => {
+    const received = periodPayments
+      .filter((payment) => (payment.currency || 'USD') === currency)
+      .reduce((sum, payment) => sum + Number(payment.amount), 0);
+    const expenses = periodExpenses.filter((expense) => expense.currency === currency);
+    const repairCosts = expenses
+      .filter((expense) => expense.category === 'repair_cost')
+      .reduce((sum, expense) => sum + Number(expense.amount), 0);
+    const operatingExpenses = expenses
+      .filter((expense) => expense.category === 'operating_expense')
+      .reduce((sum, expense) => sum + Number(expense.amount), 0);
+    const hasRecordedCosts = expenses.length > 0;
+    return {
+      currency,
+      received,
+      repairCosts,
+      operatingExpenses,
+      grossProfit: hasRecordedCosts ? received - repairCosts : null,
+      netProfit: hasRecordedCosts ? received - repairCosts - operatingExpenses : null,
+      hasRecordedCosts,
+    };
+  });
+
+  const paidByRepair = new Map<number, number>();
+  for (const payment of paidPayments) {
+    if (payment.repairRequestId === null || (payment.currency || 'USD') !== 'RWF') continue;
+    paidByRepair.set(
+      payment.repairRequestId,
+      (paidByRepair.get(payment.repairRequestId) ?? 0) + Number(payment.amount),
+    );
+  }
+  const outstandingRequests = requestRows
+    .filter((request) => String(request.paymentStatus ?? '').toLowerCase() !== 'paid')
+    .map((request) => ({
+      repairRequestId: request.id,
+      amount: Math.max(0, Number(request.quoteAmount ?? request.serviceFee ?? 0) - (paidByRepair.get(request.id) ?? 0)),
+      currency: 'RWF',
+    }))
+    .filter((request) => request.amount > 0);
+
+  const monthlyFinancials = monthlyKeys.map((month) => {
+    const currencies = new Set([
+      ...paidPayments
+        .filter((payment) => (payment.paidAt ?? payment.createdAt).toISOString().slice(0, 7) === month)
+        .map((payment) => payment.currency || 'USD'),
+      ...expenseRows
+        .filter((expense) => expense.occurredAt.toISOString().slice(0, 7) === month)
+        .map((expense) => expense.currency),
+    ]);
+    return {
+      month,
+      byCurrency: [...currencies].sort().map((currency) => {
+        const revenue = paidPayments
+          .filter((payment) =>
+            (payment.currency || 'USD') === currency
+            && (payment.paidAt ?? payment.createdAt).toISOString().slice(0, 7) === month,
+          )
+          .reduce((sum, payment) => sum + Number(payment.amount), 0);
+        const expenses = expenseRows.filter((expense) =>
+          expense.currency === currency && expense.occurredAt.toISOString().slice(0, 7) === month,
+        );
+        const repairCosts = expenses
+          .filter((expense) => expense.category === 'repair_cost')
+          .reduce((sum, expense) => sum + Number(expense.amount), 0);
+        const operatingExpenses = expenses
+          .filter((expense) => expense.category === 'operating_expense')
+          .reduce((sum, expense) => sum + Number(expense.amount), 0);
+        return {
+          currency,
+          revenue,
+          netProfit: expenses.length ? revenue - repairCosts - operatingExpenses : null,
+        };
+      }),
+    };
+  });
+
+  return {
+    period,
+    rangeStart: rangeStart.toISOString(),
+    rangeEnd: rangeEnd.toISOString(),
+    userStats: {
+      customers: customers.length,
+      technicians: technicians.length,
+      activeTechnicians: technicianPerformance.filter((technician) => technician.active).length,
+      inactiveTechnicians: technicianPerformance.filter((technician) => !technician.active).length,
+      newUsers: customersAndTechnicians.filter((person) => isWithinRange(person.createdAt)).length,
+    },
+    recentUsers: customers.slice(0, 20).map(({ id, fullName, email, role, status, createdAt }) => ({
+      id,
+      fullName,
+      email,
+      role,
+      status,
+      createdAt,
+    })),
+    userGrowth,
+    technicianPerformance,
+    requestStats: {
+      total: totalRequests,
+      completed: completedRequests,
+      pending: pendingRequests,
+      inProgress: inProgressRequests,
+      cancelled: cancelledRequests,
+      completionRate: totalRequests > 0 ? (completedRequests / totalRequests) * 100 : null,
+      byStatus: Object.fromEntries(requestStatusCounts),
+    },
+    monthlyRequests,
+    weeklyRequests,
+    monthlyFinancials,
+    financesByCurrency,
+    outstandingRequests,
+    transactions: {
+      payments: periodPayments.slice(0, 200).map((payment) => ({
+        id: payment.id,
+        repairRequestId: payment.repairRequestId,
+        orderId: payment.orderId,
+        amount: Number(payment.amount),
+        currency: payment.currency || 'USD',
+        method: payment.method,
+        status: payment.status,
+        paidAt: payment.paidAt ?? payment.createdAt,
+        payerId: payment.payerId,
+      })),
+      expenses: periodExpenses.slice(0, 200).map((expense) => ({
+        id: expense.id,
+        category: expense.category,
+        description: expense.description,
+        amount: Number(expense.amount),
+        currency: expense.currency,
+        occurredAt: expense.occurredAt,
+      })),
+    },
   };
 }
 

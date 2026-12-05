@@ -40,6 +40,8 @@ Use separate Neon databases/branches for staging and production. Keep staging da
 
 The notification email outbox migration must be applied before deploying code that queues emails. Delivery rows are deduplicated by notification, retried up to five times, and marked `sent` or `failed`; SMTP delivery errors do not roll back the corresponding in-app notification.
 
+The Manager console schema migration (`drizzle/0005_amusing_owl.sql`) must be applied before deploying the Manager Requests, Dashboard, and Alerts pages. It adds optional expected-completion deadlines and the manager-entered expense ledger used for overdue alerts and financial reporting. Profit is unavailable until relevant costs are recorded; historical requests without a saved deadline are not treated as overdue.
+
 ## Local development
 
 Run the API and web app separately:

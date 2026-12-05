@@ -57,11 +57,25 @@ export async function createRepairRequest(input: {
   return request;
 }
 
-export async function assignRepairRequest(repairRequestId: number, technicianId: number, serviceFee: number) {
+export async function assignRepairRequest(
+  repairRequestId: number,
+  technicianId: number,
+  serviceFee: number,
+  managerId?: number,
+) {
   const [request] = await db.update(repairRequests)
     .set({ technicianId, serviceFee, status: 'technician_assigned', updatedAt: new Date() })
     .where(eq(repairRequests.id, repairRequestId))
     .returning();
+
+  await db.insert(repairUpdates).values({
+    repairRequestId,
+    userId: managerId ?? null,
+    assignedTechnicianId: technicianId,
+    message: `Technician #${technicianId} assigned to the request.`,
+    status: 'technician_assigned',
+    isCustomerVisible: false,
+  });
 
   await createNotifications([
     { userId: request.customerId ?? 0, title: 'Technician assigned', body: 'A technician has been assigned to your request.', type: 'repair', referenceId: request.id },
@@ -76,6 +90,15 @@ export async function setRepairSchedule(repairRequestId: number, preferredTime: 
     .set({ preferredTime, technicianId: technicianId ?? repairRequests.technicianId, status: 'scheduled', updatedAt: new Date() })
     .where(eq(repairRequests.id, repairRequestId))
     .returning();
+
+  await db.insert(repairUpdates).values({
+    repairRequestId,
+    userId: technicianId ?? request.technicianId,
+    assignedTechnicianId: technicianId ?? request.technicianId,
+    message: note ?? `Technician confirmed the service time: ${preferredTime}.`,
+    status: 'technician_confirmed',
+    isCustomerVisible: false,
+  });
 
   await createNotifications([{
     userId: request.customerId ?? 0,
@@ -101,6 +124,15 @@ export async function acceptCustomerSchedule(repairRequestId: number, technician
   if (!request) {
     throw new Error('This customer preferred time is no longer awaiting your response.');
   }
+
+  await db.insert(repairUpdates).values({
+    repairRequestId,
+    userId: technicianId,
+    assignedTechnicianId: technicianId,
+    message: `Technician confirmed the customer's preferred time: ${request.preferredTime}.`,
+    status: 'technician_confirmed',
+    isCustomerVisible: false,
+  });
 
   if (request.customerId) {
     await createNotifications([{
@@ -128,6 +160,15 @@ export async function rejectCustomerSchedule(repairRequestId: number, technician
   if (!request) {
     throw new Error('This request is no longer assigned to you.');
   }
+
+  await db.insert(repairUpdates).values({
+    repairRequestId,
+    userId: technicianId,
+    assignedTechnicianId: technicianId,
+    message: `Technician declined the customer's preferred time: ${request.preferredTime}.`,
+    status: 'technician_declined',
+    isCustomerVisible: false,
+  });
 
   const managers = await db.select({ id: users.id }).from(users).where(eq(users.role, 'manager'));
   const managerNotifications = managers.map((manager) => ({
@@ -471,9 +512,11 @@ export async function finalizePayment(repairRequestId: number, amount: number, p
     repairRequestId,
     payerId: request.customerId ?? 0,
     amount,
+    currency: 'RWF',
     method: paymentMethod,
     status: 'paid',
     transactionReference: `txn-${repairRequestId}-${Date.now()}`,
+    paidAt: new Date(),
   });
 
   await createNotifications([{
